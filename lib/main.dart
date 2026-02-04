@@ -177,32 +177,44 @@ class WorkoutGenerator {
   static List<WorkoutExercise> generate(
     List<ExerciseInfo> library,
     List<WorkoutSession> history,
+    String focusGroup,
   ) {
-    // 1. Фильтрация по истории (исключаем упражнения последних 2-х тренировок)
     var lastTwoWorkoutsEx = history
         .take(2)
         .expand((s) => s.exercises.map((e) => e.info.name))
         .toSet();
+
     var available = library
         .where((e) => !lastTwoWorkoutsEx.contains(e.name))
         .toList();
 
     List<WorkoutExercise> workout = [];
-    List<String> groupsOrder = ['грудь', 'спина', 'плечи'];
-    groupsOrder.shuffle();
-    groupsOrder.addAll(['руки', 'ноги']); // Руки 4-е, Ноги 5-е
+
+    // Формируем порядок групп: сначала выбранная, потом остальные случайно
+    List<String> otherGroups = ['грудь', 'спина', 'плечи', 'руки'];
+    otherGroups.remove(focusGroup.toLowerCase());
+    otherGroups.shuffle();
+
+    List<String> groupsOrder = [focusGroup.toLowerCase(), ...otherGroups];
+    groupsOrder.addAll(['ноги']);
 
     for (var groupName in groupsOrder) {
-      var groupEx = available.where((e) => e.group == groupName).toList()
-        ..shuffle();
+      var groupEx = available.where((e) => e.group == groupName).toList();
 
-      // Выбираем пару: минимум одно базовое
+      // Если упражнений в группе не осталось (из-за фильтра истории), берем из общей библиотеки
+      if (groupEx.length < 2) {
+        groupEx = library.where((e) => e.group == groupName).toList()
+          ..shuffle();
+      } else {
+        groupEx.shuffle();
+      }
+
       ExerciseInfo ex1 = groupEx.firstWhere(
         (e) => e.isBase,
         orElse: () => groupEx[0],
       );
       ExerciseInfo ex2 = groupEx.firstWhere(
-        (e) => e.name != ex1.name && (e.isBase || !e.isBase),
+        (e) => e.name != ex1.name,
         orElse: () => groupEx[1],
       );
 
@@ -297,7 +309,7 @@ class AppProvider extends ChangeNotifier {
   }
 
   /// Умный метод входа в тренировку
-  void startWorkoutLogic() {
+  void startWorkoutLogic(String group) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
 
@@ -314,12 +326,16 @@ class AppProvider extends ChangeNotifier {
     }
 
     // Если список пуст или наступил новый день — генерируем заново
-    forceRegenerate();
+    forceRegenerate(group);
   }
 
   /// Принудительная генерация (для кнопки "Обновить")
-  void forceRegenerate() {
-    _currentWorkout = WorkoutGenerator.generate(exerciseLibrary, _history);
+  void forceRegenerate(String group) {
+    _currentWorkout = WorkoutGenerator.generate(
+      exerciseLibrary,
+      _history,
+      group,
+    );
     _lastGeneratedDate = DateTime.now();
     _saveDraftToDisk(); // Сохраняем черновик
     notifyListeners();
@@ -375,7 +391,11 @@ class AppProvider extends ChangeNotifier {
 
   /// Генерация новой тренировки
   void startNewWorkout() {
-    _currentWorkout = WorkoutGenerator.generate(exerciseLibrary, _history);
+    _currentWorkout = WorkoutGenerator.generate(
+      exerciseLibrary,
+      _history,
+      'руки',
+    );
     notifyListeners();
   }
 
@@ -400,6 +420,33 @@ class AppProvider extends ChangeNotifier {
 
   Future<void> _saveToDisk() async {
     await _storage.saveHistory(_history);
+  }
+
+  void startWorkoutWithFocus(String group) {
+    _currentWorkout = WorkoutGenerator.generate(
+      exerciseLibrary,
+      _history,
+      group,
+    );
+    _lastGeneratedDate = DateTime.now();
+    _saveDraftToDisk(); // Не забудьте вызвать сохранение на диск
+    notifyListeners();
+  }
+
+  // Обновите метод startWorkoutLogic, чтобы он возвращал bool (нужен ли диалог)
+  bool needsNewGeneration() {
+    if (_currentWorkout.isEmpty) return true;
+    if (_lastGeneratedDate == null) return true;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final lastDate = DateTime(
+      _lastGeneratedDate!.year,
+      _lastGeneratedDate!.month,
+      _lastGeneratedDate!.day,
+    );
+
+    return lastDate != today;
   }
 }
 
@@ -1282,6 +1329,58 @@ class _ExerciseTile extends StatelessWidget {
 class MainScreen extends StatelessWidget {
   const MainScreen({super.key});
 
+  void _showFocusGroupDialog(BuildContext context) {
+    String? selectedGroup;
+    final groups = ['Грудь', 'Спина', 'Плечи', 'Руки', 'Ноги'];
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        // Используем для обновления состояния внутри диалога
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: const Text("Выберите отстающую группу"),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: groups
+                  .map(
+                    (group) => RadioListTile<String>(
+                      title: Text(group),
+                      value: group,
+                      groupValue: selectedGroup,
+                      onChanged: (val) =>
+                          setDialogState(() => selectedGroup = val),
+                    ),
+                  )
+                  .toList(),
+            ),
+            actions: [
+              if (selectedGroup != null)
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 50),
+                  ),
+                  onPressed: () {
+                    context.read<AppProvider>().startWorkoutWithFocus(
+                      selectedGroup!,
+                    );
+                    Navigator.pop(context); // Закрыть диалог
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const WorkoutDayScreen(),
+                      ),
+                    );
+                  },
+                  child: const Text("ПРОДОЛЖИТЬ"),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppProvider>();
@@ -1306,7 +1405,6 @@ class MainScreen extends StatelessWidget {
               style: ElevatedButton.styleFrom(minimumSize: const Size(200, 60)),
               onPressed: () {
                 if (state.wasTrainingYesterday()) {
-                  // Если тренировка была вчера, показываем экран-предупреждение
                   Navigator.push(
                     context,
                     MaterialPageRoute(
@@ -1314,14 +1412,16 @@ class MainScreen extends StatelessWidget {
                     ),
                   );
                 } else {
-                  // Если все в порядке, генерируем новую тренировку и идем в зал
-                  state.startWorkoutLogic();
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const WorkoutDayScreen(),
-                    ),
-                  );
+                  if (state.needsNewGeneration()) {
+                    _showFocusGroupDialog(context);
+                  } else {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const WorkoutDayScreen(),
+                      ),
+                    );
+                  }
                 }
               },
               child: const Text("Начать сегодня"),
