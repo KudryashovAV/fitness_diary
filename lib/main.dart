@@ -77,6 +77,15 @@ class WorkoutExercise {
     'intensity': intensityType,
     'isCompleted': isCompleted,
   };
+  factory WorkoutExercise.fromJson(Map<String, dynamic> json) {
+    return WorkoutExercise(
+      // Ищем инфо в библиотеке по сохраненному имени
+      info: exerciseLibrary.firstWhere((e) => e.name == json['infoName']),
+      sets: (json['sets'] as List).map((s) => ExerciseSet.fromJson(s)).toList(),
+      intensityType: json['intensity'],
+      isCompleted: json['isCompleted'] ?? false,
+    );
+  }
 }
 
 /// Описывает завершенную тренировочную сессию
@@ -107,6 +116,9 @@ class WorkoutSession {
 
 class StorageService {
   static const String _historyKey = 'workout_history';
+  static const String _currentWorkoutKey =
+      'current_workout_draft'; // Новый ключ
+  static const String _lastDateKey = 'last_generated_date';
 
   /// Сохраняет весь список истории в память телефона
   Future<void> saveHistory(List<WorkoutSession> history) async {
@@ -130,6 +142,29 @@ class StorageService {
       print("Ошибка при загрузке истории: $e");
       return [];
     }
+  }
+
+  Future<void> saveCurrentWorkout(
+    List<WorkoutExercise> workout,
+    DateTime? date,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    String rawJson = jsonEncode(workout.map((e) => e.toJson()).toList());
+    await prefs.setString(_currentWorkoutKey, rawJson);
+    if (date != null) {
+      await prefs.setString(_lastDateKey, date.toIso8601String());
+    }
+  }
+
+  Future<Map<String, dynamic>> loadDraft() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? workoutJson = prefs.getString(_currentWorkoutKey);
+    String? dateStr = prefs.getString(_lastDateKey);
+
+    return {
+      'workout': workoutJson, // вернем строку, распарсим в провайдере
+      'date': dateStr != null ? DateTime.parse(dateStr) : null,
+    };
   }
 }
 
@@ -237,6 +272,7 @@ class AppProvider extends ChangeNotifier {
   final StorageService _storage = StorageService();
   List<WorkoutSession> _history = [];
   List<WorkoutExercise> _currentWorkout = [];
+  DateTime? _lastGeneratedDate;
   bool _isDark = false;
   ThemeMode _themeMode = ThemeMode.system;
 
@@ -246,7 +282,51 @@ class AppProvider extends ChangeNotifier {
 
   Future<void> _init() async {
     _history = await _storage.loadHistory();
+
+    // Загружаем черновик
+    final draft = await _storage.loadDraft();
+    if (draft['workout'] != null) {
+      List<dynamic> decoded = jsonDecode(draft['workout']);
+      _currentWorkout = decoded
+          .map((item) => WorkoutExercise.fromJson(item))
+          .toList();
+      _lastGeneratedDate = draft['date'];
+    }
+
     notifyListeners();
+  }
+
+  /// Умный метод входа в тренировку
+  void startWorkoutLogic() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    // ПРОВЕРКА: Если тренировка уже есть И она создана СЕГОДНЯ
+    if (_currentWorkout.isNotEmpty && _lastGeneratedDate != null) {
+      final lastDate = DateTime(
+        _lastGeneratedDate!.year,
+        _lastGeneratedDate!.month,
+        _lastGeneratedDate!.day,
+      );
+      if (lastDate == today) {
+        return; // Просто выходим, ничего не перегенерируем
+      }
+    }
+
+    // Если список пуст или наступил новый день — генерируем заново
+    forceRegenerate();
+  }
+
+  /// Принудительная генерация (для кнопки "Обновить")
+  void forceRegenerate() {
+    _currentWorkout = WorkoutGenerator.generate(exerciseLibrary, _history);
+    _lastGeneratedDate = DateTime.now();
+    _saveDraftToDisk(); // Сохраняем черновик
+    notifyListeners();
+  }
+
+  Future<void> _saveDraftToDisk() async {
+    await _storage.saveCurrentWorkout(_currentWorkout, _lastGeneratedDate);
   }
 
   List<WorkoutSession> get history => _history;
@@ -288,6 +368,7 @@ class AppProvider extends ChangeNotifier {
   /// [exercise] - объект упражнения с заполненными весами
   void saveExerciseProgress(WorkoutExercise exercise) {
     exercise.isCompleted = exercise.sets.any((s) => s.weight > 0);
+    _saveDraftToDisk(); // Сохраняем каждое изменение веса
     notifyListeners();
     // Здесь должен быть вызов метода сохранения всей тренировки в SharedPreferences
   }
@@ -310,6 +391,9 @@ class AppProvider extends ChangeNotifier {
       _saveToDisk(); // Асинхронное сохранение
 
       currentWorkout.clear();
+      _currentWorkout.clear();
+      _lastGeneratedDate = null; // Очищаем дату
+      _saveDraftToDisk();
       notifyListeners();
     }
   }
@@ -1231,7 +1315,7 @@ class MainScreen extends StatelessWidget {
                   );
                 } else {
                   // Если все в порядке, генерируем новую тренировку и идем в зал
-                  state.startNewWorkout();
+                  state.startWorkoutLogic();
                   Navigator.push(
                     context,
                     MaterialPageRoute(
