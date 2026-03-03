@@ -284,6 +284,7 @@ class AppProvider extends ChangeNotifier {
   final StorageService _storage = StorageService();
   List<WorkoutSession> _history = [];
   List<WorkoutExercise> _currentWorkout = [];
+  String _lastFocusGroup = 'руки';
   DateTime? _lastGeneratedDate;
   bool _isDark = false;
   ThemeMode _themeMode = ThemeMode.system;
@@ -423,6 +424,7 @@ class AppProvider extends ChangeNotifier {
   }
 
   void startWorkoutWithFocus(String group) {
+    _lastFocusGroup = group;
     _currentWorkout = WorkoutGenerator.generate(
       exerciseLibrary,
       _history,
@@ -430,6 +432,18 @@ class AppProvider extends ChangeNotifier {
     );
     _lastGeneratedDate = DateTime.now();
     _saveDraftToDisk(); // Не забудьте вызвать сохранение на диск
+    notifyListeners();
+  }
+
+  /// Метод для кнопки обновления в AppBar
+  void refreshCurrentWorkout() {
+    // Используем ту же группу, которую пользователь выбрал в диалоге
+    _currentWorkout = WorkoutGenerator.generate(
+      exerciseLibrary,
+      _history,
+      _lastFocusGroup,
+    );
+    _saveDraftToDisk();
     notifyListeners();
   }
 
@@ -1213,6 +1227,31 @@ class YesterdayWarningScreen extends StatelessWidget {
 class WorkoutDayScreen extends StatelessWidget {
   const WorkoutDayScreen({super.key});
 
+  void _showRefreshConfirmation(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Обновить план?"),
+        content: const Text(
+          "Текущий прогресс по упражнениям будет сброшен, и сформируется новый список.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text("ОТМЕНА"),
+          ),
+          TextButton(
+            onPressed: () {
+              context.read<AppProvider>().refreshCurrentWorkout();
+              Navigator.pop(context);
+            },
+            child: const Text("ОБНОВИТЬ", style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppProvider>();
@@ -1226,6 +1265,14 @@ class WorkoutDayScreen extends StatelessWidget {
         ),
         title: const Text("Тренировка дня"),
         centerTitle: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: () {
+              _showRefreshConfirmation(context);
+            },
+          ),
+        ],
       ),
       body: Column(
         children: [
