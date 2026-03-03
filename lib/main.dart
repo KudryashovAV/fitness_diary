@@ -105,8 +105,12 @@ class WorkoutSession {
     'exercises': exercises.map((e) => e.toJson()).toList(),
   };
 
-  factory WorkoutSession.fromJson(Map<String, dynamic> json) =>
-      WorkoutSession(date: json['date'], exercises: json['exercises']);
+  factory WorkoutSession.fromJson(Map<String, dynamic> json) => WorkoutSession(
+    date: DateTime.parse(json['date']),
+    exercises: (json['exercises'] as List)
+        .map((e) => WorkoutExercise.fromJson(e))
+        .toList(),
+  );
 }
 
 // ==========================================
@@ -316,6 +320,26 @@ class AppProvider extends ChangeNotifier {
   bool _isDark = false;
   ThemeMode _themeMode = ThemeMode.system;
 
+  // Геттер для общего количества тренировок
+  int get totalWorkouts => _history.length;
+
+  // Геттер для тренировок за текущий месяц
+  int get monthlyWorkouts {
+    final now = DateTime.now();
+    return _history
+        .where(
+          (session) =>
+              session.date.month == now.month && session.date.year == now.year,
+        )
+        .length;
+  }
+
+  // Геттер для тренировок за текущий год
+  int get yearlyWorkouts {
+    final now = DateTime.now();
+    return _history.where((session) => session.date.year == now.year).length;
+  }
+
   AppProvider() {
     _init();
   }
@@ -334,7 +358,9 @@ class AppProvider extends ChangeNotifier {
     }
 
     notifyListeners();
-    print('История загружена: ${_history.length}');
+    print(
+      '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!История загружена: ${_history.length}',
+    );
   }
 
   // Расчет тренировок за последние 7 дней для графика
@@ -567,93 +593,84 @@ class StatisticsScreen extends StatelessWidget {
     final state = context.watch<AppProvider>();
     final history = state.history.reversed.toList(); // Свежие сверху
 
-    return Scaffold(
-      appBar: AppBar(title: const Text("Статистика")),
-      body: CustomScrollView(
-        slivers: [
-          // Блок с общей статистикой
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Row(
-                children: [
-                  _buildStatCard(
-                    "Всего",
-                    "${state.totalWorkouts}",
-                    Colors.blue,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildStatCard(
-                    "Этот месяц",
-                    "${state.monthlyWorkouts}",
-                    Colors.green,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildStatCard(
-                    "Рекорд",
-                    "${state.yearlyWorkouts}",
-                    Colors.orange,
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          const SliverToBoxAdapter(
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(
-                "История тренировок",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-
-          // Список прошлых тренировок
-          history.isEmpty
-              ? const SliverToBoxAdapter(
-                  child: Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(40.0),
-                      child: Text("История пока пуста"),
-                    ),
-                  ),
-                )
-              : SliverList(
-                  delegate: SliverChildBuilderDelegate((context, index) {
-                    final session = history[index];
-                    return Card(
-                      margin: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
-                      ),
-                      child: ExpansionTile(
-                        title: Text(
-                          "Тренировка ${session.date.day}.${session.date.month}.${session.date.year}",
-                        ),
-                        subtitle: Text(
-                          "Упражнений: ${session.exercises.length}",
-                        ),
-                        leading: const Icon(
-                          Icons.fitness_center,
-                          color: Colors.blue,
-                        ),
-                        children: session.exercises
-                            .map(
-                              (ex) => ListTile(
-                                dense: true,
-                                title: Text(ex.info.name),
-                                subtitle: Text("${ex.sets.length} подходов"),
-                                trailing: Text(ex.intensityType),
-                              ),
-                            )
-                            .toList(),
-                      ),
-                    );
-                  }, childCount: history.length),
+    return CustomScrollView(
+      slivers: [
+        // Блок с общей статистикой
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Row(
+              children: [
+                _buildStatCard("Всего", "${state.totalWorkouts}", Colors.blue),
+                const SizedBox(width: 12),
+                _buildStatCard(
+                  "Этот месяц",
+                  "${state.monthlyWorkouts}",
+                  Colors.green,
                 ),
-        ],
-      ),
+                const SizedBox(width: 12),
+                _buildStatCard(
+                  "Рекорд",
+                  "${state.yearlyWorkouts}",
+                  Colors.orange,
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              "История тренировок",
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+
+        // Список прошлых тренировок
+        history.isEmpty
+            ? const SliverToBoxAdapter(
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(40.0),
+                    child: Text("История пока пуста"),
+                  ),
+                ),
+              )
+            : SliverList(
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final session = history[index];
+                  return Card(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 6,
+                    ),
+                    child: ExpansionTile(
+                      title: Text(
+                        "Тренировка ${session.date.day}.${session.date.month}.${session.date.year}",
+                      ),
+                      subtitle: Text("Упражнений: ${session.exercises.length}"),
+                      leading: const Icon(
+                        Icons.fitness_center,
+                        color: Colors.blue,
+                      ),
+                      children: session.exercises
+                          .map(
+                            (ex) => ListTile(
+                              dense: true,
+                              title: Text(ex.info.name),
+                              subtitle: Text("${ex.sets.length} подходов"),
+                              trailing: Text(ex.intensityType),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  );
+                }, childCount: history.length),
+              ),
+      ],
     );
   }
 
@@ -1553,12 +1570,20 @@ class _ExerciseTile extends StatelessWidget {
 // 📁 lib/ui/main_screen.dart
 // Главный экран приложения
 // ==========================================
-class MainScreen extends StatelessWidget {
+class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
 
-  // В классе MainScreen
+  @override
+  State<MainScreen> createState() => _MainScreenState();
+}
+
+class _MainScreenState extends State<MainScreen> {
+  // Индекс текущего выбранного экрана
+  int _currentIndex = 0;
+
+  // Метод для показа диалога (перенесен сюда)
   void _showFocusGroupDialog(BuildContext context) {
-    List<String> selectedGroups = []; // Очередь выбора
+    List<String> selectedGroups = [];
     final groups = ['Грудь', 'Спина', 'Плечи', 'Руки', 'Ноги'];
 
     showDialog(
@@ -1572,7 +1597,6 @@ class MainScreen extends StatelessWidget {
               children: groups.map((group) {
                 final isSelected = selectedGroups.contains(group);
                 final index = selectedGroups.indexOf(group) + 1;
-
                 return CheckboxListTile(
                   title: Text(group),
                   secondary: isSelected
@@ -1609,7 +1633,8 @@ class MainScreen extends StatelessWidget {
                         context.read<AppProvider>().startWorkoutWithFocus(
                           selectedGroups,
                         );
-                        Navigator.pop(context);
+                        Navigator.pop(context); // Закрыть диалог
+                        // Переходим на экран тренировки
                         Navigator.push(
                           context,
                           MaterialPageRoute(
@@ -1628,53 +1653,80 @@ class MainScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = context.watch<AppProvider>();
+    int pageIndex = 0;
+    if (_currentIndex == 3) pageIndex = 1;
+    // В зависимости от индекса показываем либо Главную, либо Статистику
+    final List<Widget> pages = [
+      _buildHomeContent(context), // Индекс 0
+      const StatisticsScreen(), // Индекс 1
+    ];
+
     return Scaffold(
-      appBar: AppBar(title: const Text("Ежедневник"), centerTitle: true),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            const Text(
-              "Приветствую!",
-              style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
-            ),
-            Column(
-              children: [
-                Text("На этой неделе: ${state.history.length} тренировок"),
-                Text("В этом месяце: ${state.history.length} тренировок"),
-                Text("В этом году: ${state.history.length} тренировок"),
-              ],
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(minimumSize: const Size(200, 60)),
-              onPressed: () {
-                if (state.wasTrainingYesterday()) {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const YesterdayWarningScreen(),
-                    ),
-                  );
-                } else {
-                  if (state.needsNewGeneration()) {
-                    _showFocusGroupDialog(context);
-                  } else {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const WorkoutDayScreen(),
-                      ),
-                    );
-                  }
-                }
-              },
-              child: const Text("Начать сегодня"),
-            ),
-          ],
-        ),
+      // IndexedStack сохраняет состояние прокрутки и данных при переключении
+      body: IndexedStack(index: pageIndex, children: pages),
+      // Передаем функцию обратного вызова в ваш Nav
+      bottomNavigationBar: CustomBottomNav(
+        currentIndex: _currentIndex,
+        onTabSelected: (index) {
+          // 2. Используем проверку: меняем состояние только если индекс ДЕЙСТВИТЕЛЬНО другой
+          if (_currentIndex != index) {
+            setState(() {
+              _currentIndex = index;
+            });
+          }
+        },
+        onStartPressed: () {
+          // Логика кнопки "Старт" (Play)
+          _handleStartAction(context);
+        },
       ),
-      bottomNavigationBar: const CustomBottomNav(),
+    );
+  }
+
+  void _handleStartAction(BuildContext context) {
+    final state = context.read<AppProvider>();
+    if (state.wasTrainingYesterday()) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (context) => const YesterdayWarningScreen()),
+      );
+    } else {
+      if (state.needsNewGeneration()) {
+        _showFocusGroupDialog(context);
+      } else {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => const WorkoutDayScreen()),
+        );
+      }
+    }
+  }
+
+  // Вынесенный контент главной страницы
+  Widget _buildHomeContent(BuildContext context) {
+    final state = context.watch<AppProvider>();
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          const Text(
+            "Приветствую!",
+            style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+          ),
+          Column(
+            children: [
+              Text("На этой неделе: ${state.history.length} тренировок"),
+              Text("В этом месяце: ${state.history.length} тренировок"),
+              Text("В этом году: ${state.history.length} тренировок"),
+            ],
+          ),
+          // Старая кнопка в центре (можно оставить или убрать, так как есть Play внизу)
+          ElevatedButton(
+            onPressed: () => _showFocusGroupDialog(context),
+            child: const Text("Настроить план"),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1684,44 +1736,69 @@ class MainScreen extends StatelessWidget {
 // Кастомная навигация с большой центральной кнопкой
 // ==========================================
 class CustomBottomNav extends StatelessWidget {
-  const CustomBottomNav({super.key});
+  final int currentIndex; // Добавляем это поле
+  final Function(int) onTabSelected;
+  final VoidCallback onStartPressed;
+
+  const CustomBottomNav({
+    super.key,
+    required this.currentIndex, // Обязательный параметр
+    required this.onTabSelected,
+    required this.onStartPressed,
+  });
 
   @override
   Widget build(BuildContext context) {
+    const activeColor = Colors.blue; // Цвет активной иконки
+    const inactiveColor = Colors.grey;
+
     return BottomAppBar(
       height: 80,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
           IconButton(
-            icon: const Icon(Icons.list, size: 24),
-            onPressed: () {},
-          ), // Список
+            icon: Icon(
+              Icons.list,
+              size: 24,
+              // Если currentIndex == 0, красим в синий
+              color: currentIndex == 0 ? activeColor : inactiveColor,
+            ),
+            onPressed: () => onTabSelected(0), // Главная
+          ),
           IconButton(
-            icon: const Icon(Icons.settings, size: 24),
-            onPressed: () {},
-          ), // Настройки
-          // Большая кнопка Старт
+            icon: Icon(
+              Icons.settings,
+              size: 24,
+              color: currentIndex == 1 ? activeColor : inactiveColor,
+            ),
+            onPressed: () => onTabSelected(1), // Настройки
+          ),
+          // Кнопка PLAY
           Transform.scale(
             scale: 1.5,
             child: FloatingActionButton(
               elevation: 0,
-              onPressed: () {},
-              child: const Icon(Icons.play_arrow),
+              onPressed: onStartPressed, // Вызываем логику старта
+              child: Icon(Icons.play_arrow, size: 24, color: inactiveColor),
             ),
           ),
-
           IconButton(
-            icon: const Icon(Icons.person, size: 24),
-            onPressed: () {},
-          ), // Профиль
-          IconButton(
-            icon: const Icon(Icons.bar_chart, size: 24),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (context) => const StatisticsScreen()),
+            icon: Icon(
+              Icons.person,
+              size: 24,
+              color: currentIndex == 2 ? activeColor : inactiveColor,
             ),
-          ), // Статистика
+            onPressed: () => onTabSelected(2), // Профиль
+          ),
+          IconButton(
+            icon: Icon(
+              Icons.bar_chart,
+              size: 24,
+              color: currentIndex == 3 ? activeColor : inactiveColor,
+            ),
+            onPressed: () => onTabSelected(3), // Статистика
+          ),
         ],
       ),
     );
