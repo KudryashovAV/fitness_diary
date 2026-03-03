@@ -133,7 +133,7 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     String? rawJson = prefs.getString(_historyKey);
 
-    if (rawJson == null) return [];
+    if (rawJson == null || rawJson.isEmpty) return [];
 
     try {
       List<dynamic> decoded = jsonDecode(rawJson);
@@ -177,8 +177,10 @@ class WorkoutGenerator {
   static List<WorkoutExercise> generate(
     List<ExerciseInfo> library,
     List<WorkoutSession> history,
-    String focusGroup,
+    List<String> focusGroups, // Список выбранных групп
   ) {
+    if (focusGroups.isEmpty) return [];
+
     var lastTwoWorkoutsEx = history
         .take(2)
         .expand((s) => s.exercises.map((e) => e.info.name))
@@ -190,40 +192,64 @@ class WorkoutGenerator {
 
     List<WorkoutExercise> workout = [];
 
-    // Формируем порядок групп: сначала выбранная, потом остальные случайно
-    List<String> otherGroups = ['грудь', 'спина', 'плечи', 'руки'];
-    otherGroups.remove(focusGroup.toLowerCase());
-    otherGroups.shuffle();
+    // 1. Берем только выбранные группы в порядке их выбора
+    List<String> groupsOrder = focusGroups.map((g) => g.toLowerCase()).toList();
 
-    List<String> groupsOrder = [focusGroup.toLowerCase(), ...otherGroups];
-    groupsOrder.addAll(['ноги']);
+    // Запоминаем первую группу для добавления в конец
+    String firstGroup = groupsOrder.first;
 
+    // 2. Итерируемся ТОЛЬКО по выбранным группам
     for (var groupName in groupsOrder) {
-      var groupEx = available.where((e) => e.group == groupName).toList();
+      _addPairForGroup(workout, groupName, available, library);
+    }
 
-      // Если упражнений в группе не осталось (из-за фильтра истории), берем из общей библиотеки
-      if (groupEx.length < 2) {
-        groupEx = library.where((e) => e.group == groupName).toList()
-          ..shuffle();
-      } else {
-        groupEx.shuffle();
-      }
+    // 3. Добавляем дополнительную пару для ПЕРВОЙ группы в самый конец
+    // Используем ту же логику добавления пары
+    _addPairForGroup(workout, firstGroup, available, library);
 
-      ExerciseInfo ex1 = groupEx.firstWhere(
-        (e) => e.isBase,
-        orElse: () => groupEx[0],
-      );
-      ExerciseInfo ex2 = groupEx.firstWhere(
-        (e) => e.name != ex1.name,
-        orElse: () => groupEx[1],
-      );
+    return workout;
+  }
 
-      workout.add(_createExercise(ex1, isFirstInPair: true));
-      workout.add(
-        _createExercise(ex2, isFirstInPair: false, prevEx: workout.last),
+  /// Вспомогательный метод для добавления пары упражнений по группе
+  static void _addPairForGroup(
+    List<WorkoutExercise> workout,
+    String groupName,
+    List<ExerciseInfo> available,
+    List<ExerciseInfo> library,
+  ) {
+    var groupEx = available.where((e) => e.group == groupName).toList();
+
+    if (groupEx.length < 2) {
+      groupEx = library.where((e) => e.group == groupName).toList()..shuffle();
+    } else {
+      groupEx.shuffle();
+    }
+
+    if (groupEx.isEmpty) return;
+
+    ExerciseInfo ex1 = groupEx.firstWhere(
+      (e) => e.isBase,
+      orElse: () => groupEx[0],
+    );
+
+    ExerciseInfo ex2 = groupEx.firstWhere(
+      (e) => e.name != ex1.name,
+      orElse: () => groupEx.length > 1 ? groupEx[1] : groupEx[0],
+    );
+
+    // Чтобы упражнения в доп. паре не дублировали те, что уже в списке (по возможности)
+    // проверяем, нет ли уже ex1 или ex2 в текущем workout
+    if (workout.any((we) => we.info.name == ex1.name) && groupEx.length > 2) {
+      ex1 = groupEx.firstWhere(
+        (e) => !workout.any((we) => we.info.name == e.name),
+        orElse: () => ex1,
       );
     }
-    return workout;
+
+    workout.add(_createExercise(ex1, isFirstInPair: true));
+    workout.add(
+      _createExercise(ex2, isFirstInPair: false, prevEx: workout.last),
+    );
   }
 
   static WorkoutExercise _createExercise(
@@ -284,7 +310,8 @@ class AppProvider extends ChangeNotifier {
   final StorageService _storage = StorageService();
   List<WorkoutSession> _history = [];
   List<WorkoutExercise> _currentWorkout = [];
-  String _lastFocusGroup = 'руки';
+  List<String> _lastFocusGroups = [];
+  List<String> _currentFocusGroups = [];
   DateTime? _lastGeneratedDate;
   bool _isDark = false;
   ThemeMode _themeMode = ThemeMode.system;
@@ -307,10 +334,38 @@ class AppProvider extends ChangeNotifier {
     }
 
     notifyListeners();
+    print('История загружена: ${_history.length}');
+  }
+
+  // Расчет тренировок за последние 7 дней для графика
+  Map<String, int> get lastWeekActivity {
+    Map<String, int> activity = {
+      'Пн': 0,
+      'Вт': 0,
+      'Ср': 0,
+      'Чт': 0,
+      'Пт': 0,
+      'Сб': 0,
+      'Вс': 0,
+    };
+
+    final now = DateTime.now();
+    final weekAgo = now.subtract(const Duration(days: 7));
+
+    final days = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+    for (var session in _history) {
+      if (session.date.isAfter(weekAgo)) {
+        // weekday в Dart: 1 (Пн) - 7 (Вс)
+        String dayName = days[session.date.weekday - 1];
+        activity[dayName] = (activity[dayName] ?? 0) + 1;
+      }
+    }
+    return activity;
   }
 
   /// Умный метод входа в тренировку
-  void startWorkoutLogic(String group) {
+  void startWorkoutLogic(List<String> groups) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
 
@@ -327,19 +382,12 @@ class AppProvider extends ChangeNotifier {
     }
 
     // Если список пуст или наступил новый день — генерируем заново
-    forceRegenerate(group);
+    forceRegenerate(groups);
   }
 
   /// Принудительная генерация (для кнопки "Обновить")
-  void forceRegenerate(String group) {
-    _currentWorkout = WorkoutGenerator.generate(
-      exerciseLibrary,
-      _history,
-      group,
-    );
-    _lastGeneratedDate = DateTime.now();
-    _saveDraftToDisk(); // Сохраняем черновик
-    notifyListeners();
+  void forceRegenerate(List<String> groups) {
+    startWorkoutWithFocus(groups);
   }
 
   Future<void> _saveDraftToDisk() async {
@@ -392,10 +440,11 @@ class AppProvider extends ChangeNotifier {
 
   /// Генерация новой тренировки
   void startNewWorkout() {
+    // Если группы не выбраны, можно оставить пустым или вызвать диалог
     _currentWorkout = WorkoutGenerator.generate(
       exerciseLibrary,
       _history,
-      'руки',
+      _currentFocusGroups,
     );
     notifyListeners();
   }
@@ -423,28 +472,30 @@ class AppProvider extends ChangeNotifier {
     await _storage.saveHistory(_history);
   }
 
-  void startWorkoutWithFocus(String group) {
-    _lastFocusGroup = group;
+  void startWorkoutWithFocus(List<String> groups) {
+    _currentFocusGroups = groups; // Запоминаем выбор для возможных обновлений
     _currentWorkout = WorkoutGenerator.generate(
       exerciseLibrary,
       _history,
-      group,
+      groups,
     );
     _lastGeneratedDate = DateTime.now();
-    _saveDraftToDisk(); // Не забудьте вызвать сохранение на диск
+    _saveDraftToDisk();
     notifyListeners();
   }
 
   /// Метод для кнопки обновления в AppBar
   void refreshCurrentWorkout() {
-    // Используем ту же группу, которую пользователь выбрал в диалоге
-    _currentWorkout = WorkoutGenerator.generate(
-      exerciseLibrary,
-      _history,
-      _lastFocusGroup,
-    );
-    _saveDraftToDisk();
-    notifyListeners();
+    // Перегенерируем строго по тем же группам
+    if (_currentFocusGroups.isNotEmpty) {
+      _currentWorkout = WorkoutGenerator.generate(
+        exerciseLibrary,
+        _history,
+        _currentFocusGroups,
+      );
+      _saveDraftToDisk();
+      notifyListeners();
+    }
   }
 
   // Обновите метод startWorkoutLogic, чтобы он возвращал bool (нужен ли диалог)
@@ -507,6 +558,135 @@ extension HistoryStats on AppProvider {
 // 📁 lib/ui/screens/stats_screen.dart
 // StatsScreen
 // ==========================================
+
+class StatisticsScreen extends StatelessWidget {
+  const StatisticsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppProvider>();
+    final history = state.history.reversed.toList(); // Свежие сверху
+
+    return Scaffold(
+      appBar: AppBar(title: const Text("Статистика")),
+      body: CustomScrollView(
+        slivers: [
+          // Блок с общей статистикой
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Row(
+                children: [
+                  _buildStatCard(
+                    "Всего",
+                    "${state.totalWorkouts}",
+                    Colors.blue,
+                  ),
+                  const SizedBox(width: 12),
+                  _buildStatCard(
+                    "Этот месяц",
+                    "${state.monthlyWorkouts}",
+                    Colors.green,
+                  ),
+                  const SizedBox(width: 12),
+                  _buildStatCard(
+                    "Рекорд",
+                    "${state.yearlyWorkouts}",
+                    Colors.orange,
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Text(
+                "История тренировок",
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+
+          // Список прошлых тренировок
+          history.isEmpty
+              ? const SliverToBoxAdapter(
+                  child: Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(40.0),
+                      child: Text("История пока пуста"),
+                    ),
+                  ),
+                )
+              : SliverList(
+                  delegate: SliverChildBuilderDelegate((context, index) {
+                    final session = history[index];
+                    return Card(
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      child: ExpansionTile(
+                        title: Text(
+                          "Тренировка ${session.date.day}.${session.date.month}.${session.date.year}",
+                        ),
+                        subtitle: Text(
+                          "Упражнений: ${session.exercises.length}",
+                        ),
+                        leading: const Icon(
+                          Icons.fitness_center,
+                          color: Colors.blue,
+                        ),
+                        children: session.exercises
+                            .map(
+                              (ex) => ListTile(
+                                dense: true,
+                                title: Text(ex.info.name),
+                                subtitle: Text("${ex.sets.length} подходов"),
+                                trailing: Text(ex.intensityType),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    );
+                  }, childCount: history.length),
+                ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatCard(String label, String value, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.1),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withOpacity(0.3)),
+        ),
+        child: Column(
+          children: [
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class StatsScreen extends StatelessWidget {
   const StatsScreen({super.key});
@@ -1376,51 +1556,69 @@ class _ExerciseTile extends StatelessWidget {
 class MainScreen extends StatelessWidget {
   const MainScreen({super.key});
 
+  // В классе MainScreen
   void _showFocusGroupDialog(BuildContext context) {
-    String? selectedGroup;
+    List<String> selectedGroups = []; // Очередь выбора
     final groups = ['Грудь', 'Спина', 'Плечи', 'Руки', 'Ноги'];
 
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
-        // Используем для обновления состояния внутри диалога
         builder: (context, setDialogState) {
           return AlertDialog(
-            title: const Text("Выберите отстающую группу"),
+            title: const Text("Выберите приоритетные группы"),
             content: Column(
               mainAxisSize: MainAxisSize.min,
-              children: groups
-                  .map(
-                    (group) => RadioListTile<String>(
-                      title: Text(group),
-                      value: group,
-                      groupValue: selectedGroup,
-                      onChanged: (val) =>
-                          setDialogState(() => selectedGroup = val),
-                    ),
-                  )
-                  .toList(),
+              children: groups.map((group) {
+                final isSelected = selectedGroups.contains(group);
+                final index = selectedGroups.indexOf(group) + 1;
+
+                return CheckboxListTile(
+                  title: Text(group),
+                  secondary: isSelected
+                      ? CircleAvatar(
+                          radius: 12,
+                          child: Text(
+                            "$index",
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        )
+                      : null,
+                  value: isSelected,
+                  onChanged: (bool? checked) {
+                    setDialogState(() {
+                      if (checked == true) {
+                        selectedGroups.add(group);
+                      } else {
+                        selectedGroups.remove(group);
+                      }
+                    });
+                  },
+                );
+              }).toList(),
             ),
             actions: [
-              if (selectedGroup != null)
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(double.infinity, 50),
-                  ),
-                  onPressed: () {
-                    context.read<AppProvider>().startWorkoutWithFocus(
-                      selectedGroup!,
-                    );
-                    Navigator.pop(context); // Закрыть диалог
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const WorkoutDayScreen(),
-                      ),
-                    );
-                  },
-                  child: const Text("ПРОДОЛЖИТЬ"),
-                ),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text("ОТМЕНА"),
+              ),
+              ElevatedButton(
+                onPressed: selectedGroups.isEmpty
+                    ? null
+                    : () {
+                        context.read<AppProvider>().startWorkoutWithFocus(
+                          selectedGroups,
+                        );
+                        Navigator.pop(context);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) => const WorkoutDayScreen(),
+                          ),
+                        );
+                      },
+                child: const Text("ПРОДОЛЖИТЬ"),
+              ),
             ],
           );
         },
@@ -1519,7 +1717,10 @@ class CustomBottomNav extends StatelessWidget {
           ), // Профиль
           IconButton(
             icon: const Icon(Icons.bar_chart, size: 24),
-            onPressed: () {},
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (context) => const StatisticsScreen()),
+            ),
           ), // Статистика
         ],
       ),
@@ -1603,6 +1804,10 @@ final List<ExerciseInfo> exerciseLibrary = [
 // ==========================================
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // РАЗОК РАСКОММЕНТИРУЙТЕ ЭТУ СТРОКУ ДЛЯ ПОЛНОЙ ОЧИСТКИ:
+  // final prefs = await SharedPreferences.getInstance();
+  // await prefs.clear();
 
   runApp(
     ChangeNotifierProvider(
